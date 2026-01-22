@@ -2827,8 +2827,2614 @@ The ReplicaSet controller continuously queries for Pods matching the selector an
 
 A: By default, deleting a ReplicaSet also deletes all Pods it manages (cascade delete). However, you can use `--cascade=orphan` to delete only the ReplicaSet while keeping the Pods running. The orphaned Pods will continue running but won't be managed by any controller until adopted by another ReplicaSet or deleted manually. This is useful when you want to replace a ReplicaSet without disrupting running Pods.
 
+# Kubernetes Complete Deep Dive Guide - Part 2
+
+**Topics 6-22: Advanced Kubernetes Concepts**
+
 ---
 
-*Due to length constraints, I'll continue with the remaining topics in the next response. The document will include all 22 topics with the same level of detail, YAML examples, commands, troubleshooting, and interview notes.*
+## 6. Pod Lifecycle & Scheduling
 
-Would you like me to continue with the remaining topics (6-22)?
+![Pod Lifecycle](https://mgx-backend-cdn.metadl.com/generate/images/924069/2026-01-21/f3942cff-ce5c-4e08-9d10-2d95fa8b5300.png)
+
+![Pod Scheduling](https://mgx-backend-cdn.metadl.com/generate/images/924069/2026-01-21/c1eccb0a-7420-4896-9ba4-1c5520cbd337.png)
+
+### Concept Explanation (IN DETAIL)
+
+**What is Pod Lifecycle?**
+
+Pod lifecycle refers to the sequence of phases a Pod goes through from creation to termination. Understanding the lifecycle is crucial for debugging, monitoring, and ensuring application reliability. Each phase represents a distinct state in the Pod's existence, and transitions between phases are triggered by specific events or conditions.
+
+**What is Pod Scheduling?**
+
+Pod scheduling is the process by which Kubernetes determines which node should run a Pod. The Scheduler is responsible for this decision, considering factors like resource availability, constraints, affinity rules, taints, and tolerations. Scheduling is a critical component that affects application performance, reliability, and resource utilization.
+
+**Why do they exist?**
+
+Pod lifecycle and scheduling exist to:
+1. Provide visibility into Pod state for monitoring and debugging
+2. Enable automated responses to Pod failures
+3. Optimize resource utilization across the cluster
+4. Ensure Pods run on appropriate nodes based on requirements
+5. Support advanced deployment patterns (blue-green, canary, etc.)
+6. Handle node failures gracefully
+
+**What problems do they solve?**
+
+**Pod Lifecycle solves:**
+1. **State Management**: Clear understanding of Pod status at any time
+2. **Failure Detection**: Identify when Pods fail and why
+3. **Automated Recovery**: Enable controllers to respond to state changes
+4. **Resource Cleanup**: Proper termination and resource release
+5. **Debugging**: Understand why Pods aren't running as expected
+
+**Pod Scheduling solves:**
+1. **Resource Optimization**: Place Pods where resources are available
+2. **High Availability**: Spread Pods across nodes/zones for fault tolerance
+3. **Performance**: Co-locate related Pods or separate conflicting ones
+4. **Compliance**: Ensure Pods run on nodes meeting specific requirements
+5. **Cost Efficiency**: Optimize node utilization to minimize waste
+
+**How they work internally?**
+
+**Pod Lifecycle Phases:**
+
+1. **Pending**: Pod accepted but not yet running
+   - Waiting for scheduling
+   - Pulling container images
+   - Waiting for resources
+
+2. **Running**: Pod bound to node, at least one container running
+   - All containers started successfully
+   - Application is executing
+
+3. **Succeeded**: All containers terminated successfully
+   - Exit code 0
+   - Will not restart (for Jobs/CronJobs)
+
+4. **Failed**: All containers terminated, at least one failed
+   - Non-zero exit code
+   - May restart based on restartPolicy
+
+5. **Unknown**: Pod state cannot be determined
+   - Usually due to node communication failure
+
+**Pod Scheduling Process:**
+
+1. **Watch**: Scheduler watches for Pods with no nodeName
+2. **Filter**: Eliminates nodes that don't meet requirements
+3. **Score**: Ranks remaining nodes based on priorities
+4. **Bind**: Assigns Pod to highest-scoring node
+5. **Notify**: Updates Pod spec with nodeName
+
+### Architecture / Internal Working
+
+**Pod Lifecycle Flow:**
+
+```
+Pod Created (API Server)
+    ↓
+Pending Phase
+    ↓
+Scheduler assigns node
+    ↓
+Kubelet pulls images
+    ↓
+Init containers run (if defined)
+    ↓
+Main containers start
+    ↓
+Running Phase
+    ↓
+[Application executes]
+    ↓
+Termination signal received (SIGTERM)
+    ↓
+PreStop hooks execute
+    ↓
+Grace period begins (default 30s)
+    ↓
+Containers stop gracefully
+    ↓
+SIGKILL sent if still running after grace period
+    ↓
+Succeeded/Failed Phase
+    ↓
+Pod removed from API Server
+```
+
+**Detailed Phase Transitions:**
+
+**1. Pending → Running:**
+- Scheduler finds suitable node
+- Kubelet receives Pod specification
+- Container runtime pulls images
+- Init containers run sequentially
+- Main containers start in parallel
+- Readiness probes begin checking
+- Once ready, Pod enters Running phase
+
+**2. Running → Succeeded/Failed:**
+- Application completes execution
+- Containers exit with exit codes
+- Exit code 0 → Succeeded
+- Non-zero exit code → Failed
+- RestartPolicy determines next action
+
+**3. Running → Unknown:**
+- Node becomes unreachable
+- Kubelet stops reporting status
+- API Server marks Pod as Unknown
+- After timeout, Pod may be evicted
+
+**Pod Scheduling Flow:**
+
+```
+1. Pod Creation
+   User creates Pod → API Server stores in etcd
+
+2. Scheduler Watch
+   Scheduler detects Pod with nodeName=""
+
+3. Filtering Phase (Predicates)
+   ├─ Sufficient CPU/Memory?
+   ├─ Port conflicts?
+   ├─ Volume availability?
+   ├─ Node selector match?
+   ├─ Affinity rules satisfied?
+   ├─ Taints tolerated?
+   └─ Custom predicates
+
+4. Scoring Phase (Priorities)
+   ├─ Resource balance
+   ├─ Spread across nodes
+   ├─ Affinity preferences
+   ├─ Image locality
+   └─ Custom priorities
+
+5. Binding
+   Scheduler updates Pod.spec.nodeName
+
+6. Kubelet Execution
+   Kubelet on assigned node starts Pod
+```
+
+**Scheduling Constraints:**
+
+**Node Selector:**
+- Simple key-value matching
+- Hard constraint (must match)
+- Example: `nodeSelector: {disktype: ssd}`
+
+**Node Affinity:**
+- More expressive than nodeSelector
+- Supports operators (In, NotIn, Exists, DoesNotExist, Gt, Lt)
+- Required vs Preferred rules
+- Example: Prefer nodes in zone us-west-1a
+
+**Pod Affinity/Anti-Affinity:**
+- Schedule Pods relative to other Pods
+- Co-locate related Pods (affinity)
+- Spread Pods for HA (anti-affinity)
+- Example: Don't schedule two replicas on same node
+
+**Taints and Tolerations:**
+- Taints repel Pods from nodes
+- Tolerations allow Pods to schedule on tainted nodes
+- Effects: NoSchedule, PreferNoSchedule, NoExecute
+- Example: Dedicate nodes to specific workloads
+
+**Components Involved:**
+
+- **API Server**: Stores Pod state
+- **Scheduler**: Assigns Pods to nodes
+- **Kubelet**: Manages Pod lifecycle on nodes
+- **Controller Manager**: Monitors and responds to state changes
+- **Container Runtime**: Executes containers
+
+### YAML Definition (MANDATORY)
+
+**Pod with Lifecycle Hooks:**
+
+```yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: lifecycle-demo
+  namespace: default
+spec:
+  containers:
+  - name: nginx
+    image: nginx:1.21.6
+    
+    # Lifecycle hooks
+    lifecycle:
+      # Executed immediately after container creation
+      postStart:
+        exec:
+          command: ["/bin/sh", "-c", "echo 'Container started at $(date)' >> /var/log/lifecycle.log"]
+      
+      # Executed before container termination
+      preStop:
+        exec:
+          command: ["/bin/sh", "-c", "nginx -s quit; while killall -0 nginx 2>/dev/null; do sleep 1; done"]
+    
+    # Liveness probe - restart if fails
+    livenessProbe:
+      httpGet:
+        path: /healthz
+        port: 80
+      initialDelaySeconds: 30
+      periodSeconds: 10
+      timeoutSeconds: 5
+      successThreshold: 1
+      failureThreshold: 3
+    
+    # Readiness probe - remove from service if fails
+    readinessProbe:
+      httpGet:
+        path: /ready
+        port: 80
+      initialDelaySeconds: 10
+      periodSeconds: 5
+      timeoutSeconds: 3
+      successThreshold: 1
+      failureThreshold: 3
+    
+    # Startup probe - for slow-starting containers
+    startupProbe:
+      httpGet:
+        path: /startup
+        port: 80
+      initialDelaySeconds: 0
+      periodSeconds: 10
+      timeoutSeconds: 3
+      successThreshold: 1
+      failureThreshold: 30  # 30 * 10s = 5 minutes to start
+  
+  # Restart policy
+  restartPolicy: Always  # Always, OnFailure, Never
+  
+  # Termination grace period
+  terminationGracePeriodSeconds: 30
+```
+
+**Pod with Scheduling Constraints:**
+
+```yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: scheduling-demo
+  namespace: default
+spec:
+  # Simple node selector
+  nodeSelector:
+    disktype: ssd
+    environment: production
+  
+  # Node affinity (more expressive)
+  affinity:
+    nodeAffinity:
+      # Required: Pod will not schedule unless rule is met
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+        - matchExpressions:
+          - key: kubernetes.io/hostname
+            operator: In
+            values:
+            - node1
+            - node2
+          - key: node-role.kubernetes.io/worker
+            operator: Exists
+      
+      # Preferred: Scheduler tries to satisfy but not required
+      preferredDuringSchedulingIgnoredDuringExecution:
+      - weight: 100
+        preference:
+          matchExpressions:
+          - key: topology.kubernetes.io/zone
+            operator: In
+            values:
+            - us-west-1a
+      - weight: 50
+        preference:
+          matchExpressions:
+          - key: node.kubernetes.io/instance-type
+            operator: In
+            values:
+            - m5.large
+            - m5.xlarge
+    
+    # Pod affinity - schedule near other Pods
+    podAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+      - labelSelector:
+          matchExpressions:
+          - key: app
+            operator: In
+            values:
+            - cache
+        topologyKey: kubernetes.io/hostname
+    
+    # Pod anti-affinity - schedule away from other Pods
+    podAntiAffinity:
+      preferredDuringSchedulingIgnoredDuringExecution:
+      - weight: 100
+        podAffinityTerm:
+          labelSelector:
+            matchExpressions:
+            - key: app
+              operator: In
+              values:
+              - web
+          topologyKey: kubernetes.io/hostname
+  
+  # Tolerations - allow scheduling on tainted nodes
+  tolerations:
+  - key: "dedicated"
+    operator: "Equal"
+    value: "database"
+    effect: "NoSchedule"
+  - key: "node.kubernetes.io/not-ready"
+    operator: "Exists"
+    effect: "NoExecute"
+    tolerationSeconds: 300
+  
+  # Priority class
+  priorityClassName: high-priority
+  
+  containers:
+  - name: nginx
+    image: nginx:1.21.6
+```
+
+**PriorityClass Definition:**
+
+```yaml
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: high-priority
+value: 1000000  # Higher value = higher priority
+globalDefault: false
+description: "High priority for critical applications"
+```
+
+**Field Explanations:**
+
+**Lifecycle:**
+- **postStart**: Executed immediately after container creation (not guaranteed to run before ENTRYPOINT)
+- **preStop**: Executed before container termination (blocking, must complete before SIGTERM)
+
+**Probes:**
+- **livenessProbe**: Determines if container is alive; restarts if fails
+- **readinessProbe**: Determines if container is ready to serve traffic; removes from endpoints if fails
+- **startupProbe**: Protects slow-starting containers; disables liveness/readiness until succeeds
+- **initialDelaySeconds**: Wait before first probe
+- **periodSeconds**: How often to probe
+- **timeoutSeconds**: Probe timeout
+- **successThreshold**: Consecutive successes needed to mark as successful
+- **failureThreshold**: Consecutive failures needed to mark as failed
+
+**Scheduling:**
+- **nodeSelector**: Simple key-value node selection
+- **nodeAffinity**: Advanced node selection with operators
+- **podAffinity**: Schedule near Pods with matching labels
+- **podAntiAffinity**: Schedule away from Pods with matching labels
+- **tolerations**: Allow scheduling on tainted nodes
+- **priorityClassName**: Determines scheduling priority
+
+### kubectl Commands
+
+**Lifecycle Management:**
+
+```bash
+# Get Pod phase
+kubectl get pod <pod-name> -o jsonpath='{.status.phase}'
+
+# Get detailed Pod status
+kubectl describe pod <pod-name>
+
+# Get Pod conditions
+kubectl get pod <pod-name> -o jsonpath='{.status.conditions[*].type}'
+
+# Get container states
+kubectl get pod <pod-name> -o jsonpath='{.status.containerStatuses[*].state}'
+
+# Get Pod events
+kubectl get events --field-selector involvedObject.name=<pod-name> --sort-by='.lastTimestamp'
+
+# Watch Pod status changes
+kubectl get pod <pod-name> -w
+
+# Get Pod restart count
+kubectl get pod <pod-name> -o jsonpath='{.status.containerStatuses[*].restartCount}'
+
+# Get Pod start time
+kubectl get pod <pod-name> -o jsonpath='{.status.startTime}'
+
+# Check if Pod is ready
+kubectl get pod <pod-name> -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}'
+```
+
+**Scheduling Verification:**
+
+```bash
+# Get Pod's assigned node
+kubectl get pod <pod-name> -o jsonpath='{.spec.nodeName}'
+
+# Get Pod's node selector
+kubectl get pod <pod-name> -o jsonpath='{.spec.nodeSelector}'
+
+# Get Pod's affinity rules
+kubectl get pod <pod-name> -o jsonpath='{.spec.affinity}'
+
+# Get Pod's tolerations
+kubectl get pod <pod-name> -o jsonpath='{.spec.tolerations}'
+
+# Get Pod's priority
+kubectl get pod <pod-name> -o jsonpath='{.spec.priority}'
+
+# List Pods by node
+kubectl get pods --all-namespaces -o wide --field-selector spec.nodeName=<node-name>
+
+# Get scheduling events
+kubectl get events --field-selector involvedObject.name=<pod-name>,reason=Scheduled
+
+# Check why Pod is pending
+kubectl describe pod <pod-name> | grep -A 10 "Events"
+```
+
+**Node Operations:**
+
+```bash
+# List all nodes with labels
+kubectl get nodes --show-labels
+
+# Label a node
+kubectl label nodes <node-name> disktype=ssd
+
+# Remove label from node
+kubectl label nodes <node-name> disktype-
+
+# Taint a node
+kubectl taint nodes <node-name> dedicated=database:NoSchedule
+
+# Remove taint
+kubectl taint nodes <node-name> dedicated:NoSchedule-
+
+# Cordon node (prevent new Pods)
+kubectl cordon <node-name>
+
+# Uncordon node
+kubectl uncordon <node-name>
+
+# Drain node (evict Pods)
+kubectl drain <node-name> --ignore-daemonsets --delete-emptydir-data
+
+# Get node capacity
+kubectl describe node <node-name> | grep -A 5 "Capacity"
+
+# Get node allocatable resources
+kubectl describe node <node-name> | grep -A 5 "Allocatable"
+```
+
+**Debugging Scheduling:**
+
+```bash
+# Check scheduler logs
+kubectl logs -n kube-system -l component=kube-scheduler
+
+# Get scheduler events
+kubectl get events -n kube-system --field-selector involvedObject.name=kube-scheduler
+
+# Manually schedule a Pod (bypass scheduler)
+kubectl patch pod <pod-name> -p '{"spec":{"nodeName":"<node-name>"}}'
+
+# Get Pods that are pending
+kubectl get pods --all-namespaces --field-selector status.phase=Pending
+
+# Check resource availability on nodes
+kubectl top nodes
+
+# Get detailed node information
+kubectl describe node <node-name>
+```
+
+### Common Mistakes & Troubleshooting
+
+**Common Mistakes:**
+
+1. **Incorrect Probe Configuration**
+   - initialDelaySeconds too short (app not ready)
+   - Timeout too short (false failures)
+   - Probe endpoint doesn't exist
+   - Result: Constant restarts or Pod never ready
+
+2. **PreStop Hook Issues**
+   - Hook takes longer than terminationGracePeriodSeconds
+   - Hook fails silently
+   - Result: Ungraceful shutdown, data loss
+
+3. **Scheduling Constraint Conflicts**
+   - Required affinity rules that can't be satisfied
+   - Node selector matching no nodes
+   - Insufficient resources on matching nodes
+   - Result: Pods stuck in Pending
+
+4. **Taint/Toleration Mismatches**
+   - Missing tolerations for tainted nodes
+   - Incorrect toleration key or value
+   - Result: Pods not scheduling
+
+5. **Priority Preemption Issues**
+   - Not understanding preemption behavior
+   - Critical Pods evicting important workloads
+   - Result: Unexpected Pod evictions
+
+**Troubleshooting Guide:**
+
+**Issue: Pod stuck in Pending**
+
+```bash
+# Check Pod events
+kubectl describe pod <pod-name>
+
+# Common causes:
+
+# 1. Insufficient resources
+kubectl describe nodes | grep -A 5 "Allocated resources"
+# Solution: Add nodes or reduce resource requests
+
+# 2. Node selector mismatch
+kubectl get pod <pod-name> -o jsonpath='{.spec.nodeSelector}'
+kubectl get nodes --show-labels
+# Solution: Fix selector or label nodes
+
+# 3. Unbound PersistentVolumeClaim
+kubectl get pvc
+# Solution: Create PV or enable dynamic provisioning
+
+# 4. Image pull errors
+kubectl describe pod <pod-name> | grep -i "image"
+# Solution: Fix image name or add imagePullSecrets
+
+# 5. Affinity rules can't be satisfied
+kubectl get pod <pod-name> -o yaml | grep -A 20 "affinity"
+# Solution: Relax affinity rules or add matching Pods/nodes
+```
+
+**Issue: Pod in CrashLoopBackOff**
+
+```bash
+# Check container logs
+kubectl logs <pod-name>
+kubectl logs <pod-name> --previous
+
+# Check restart count
+kubectl get pod <pod-name> -o jsonpath='{.status.containerStatuses[*].restartCount}'
+
+# Common causes:
+
+# 1. Application error
+# Solution: Fix application code
+
+# 2. Liveness probe failing too early
+kubectl describe pod <pod-name> | grep -A 10 "Liveness"
+# Solution: Increase initialDelaySeconds
+
+# 3. Missing dependencies
+# Solution: Add init containers or fix startup order
+
+# 4. Resource limits too low
+kubectl get pod <pod-name> -o jsonpath='{.spec.containers[*].resources}'
+# Solution: Increase limits or optimize application
+```
+
+**Issue: Pod not ready (0/1 Ready)**
+
+```bash
+# Check readiness probe
+kubectl describe pod <pod-name> | grep -A 10 "Readiness"
+
+# Check container logs
+kubectl logs <pod-name>
+
+# Common causes:
+
+# 1. Readiness probe endpoint not responding
+# Solution: Fix application or probe configuration
+
+# 2. Application still starting
+# Solution: Increase initialDelaySeconds or add startupProbe
+
+# 3. Dependencies not available
+# Solution: Ensure dependent services are running
+
+# Test readiness endpoint manually
+kubectl exec <pod-name> -- curl -f http://localhost:80/ready
+```
+
+**Issue: Pod terminated unexpectedly**
+
+```bash
+# Check Pod status
+kubectl get pod <pod-name> -o jsonpath='{.status.containerStatuses[*].state}'
+
+# Check termination reason
+kubectl get pod <pod-name> -o jsonpath='{.status.containerStatuses[*].lastState.terminated.reason}'
+
+# Common reasons:
+
+# 1. OOMKilled (Out of Memory)
+kubectl describe pod <pod-name> | grep -i "oom"
+# Solution: Increase memory limits
+
+# 2. Error (non-zero exit code)
+kubectl logs <pod-name> --previous
+# Solution: Fix application error
+
+# 3. Evicted (node pressure)
+kubectl describe pod <pod-name> | grep -i "evicted"
+# Solution: Add resources or adjust resource requests
+
+# 4. Preempted (higher priority Pod needed resources)
+kubectl get events --field-selector involvedObject.name=<pod-name>,reason=Preempted
+# Solution: Adjust priority classes
+```
+
+**Issue: Scheduling delays**
+
+```bash
+# Check scheduler performance
+kubectl logs -n kube-system -l component=kube-scheduler | grep "Attempting to schedule"
+
+# Check pending Pods
+kubectl get pods --all-namespaces --field-selector status.phase=Pending
+
+# Common causes:
+
+# 1. Too many Pods to schedule
+# Solution: Scale scheduler or optimize cluster
+
+# 2. Complex affinity rules
+# Solution: Simplify rules or use preferred instead of required
+
+# 3. Resource fragmentation
+kubectl describe nodes | grep -A 5 "Allocated resources"
+# Solution: Consolidate workloads or add nodes
+
+# 4. Scheduler not running
+kubectl get pods -n kube-system -l component=kube-scheduler
+# Solution: Restart scheduler
+```
+
+### Interview Notes
+
+**Q1: What are the five phases of a Pod's lifecycle?**
+
+A: The five phases are:
+1. **Pending**: Pod accepted but not yet running (scheduling, image pulling, resource allocation)
+2. **Running**: Pod bound to node with at least one container running
+3. **Succeeded**: All containers terminated successfully with exit code 0
+4. **Failed**: All containers terminated with at least one failure (non-zero exit code)
+5. **Unknown**: Pod state cannot be determined (usually due to node communication failure)
+
+**Q2: What is the difference between liveness, readiness, and startup probes?**
+
+A:
+- **Liveness Probe**: Checks if the container is alive. If it fails, kubelet restarts the container. Used to detect deadlocks or hung processes.
+- **Readiness Probe**: Checks if the container is ready to serve traffic. If it fails, the Pod is removed from service endpoints but not restarted. Used to control when traffic should be sent to the Pod.
+- **Startup Probe**: Protects slow-starting containers. Disables liveness and readiness probes until it succeeds. Used for applications with long initialization times.
+
+**Q3: How does the Kubernetes scheduler decide which node to place a Pod on?**
+
+A: The scheduler uses a two-phase process:
+1. **Filtering (Predicates)**: Eliminates nodes that don't meet requirements (insufficient resources, port conflicts, volume availability, node selectors, affinity rules, taints)
+2. **Scoring (Priorities)**: Ranks remaining nodes based on factors (resource balance, spreading, affinity preferences, image locality)
+The Pod is assigned to the highest-scoring node. If no nodes pass filtering, the Pod remains Pending.
+
+**Q4: What is the difference between required and preferred affinity rules?**
+
+A:
+- **Required (requiredDuringSchedulingIgnoredDuringExecution)**: Hard constraint. The Pod will not schedule unless the rule is satisfied. If no nodes match, the Pod stays Pending.
+- **Preferred (preferredDuringSchedulingIgnoredDuringExecution)**: Soft constraint. The scheduler tries to satisfy the rule but will still schedule the Pod if it can't. Each rule has a weight (1-100) indicating its importance.
+Both types are "IgnoredDuringExecution", meaning they don't affect already-running Pods if conditions change.
+
+---
+
+## 7. Labels & Selectors
+
+![Labels and Selectors](https://mgx-backend-cdn.metadl.com/generate/images/924069/2026-01-21/bc9fa81a-c9e2-46f6-84b5-a52ea68b1372.png)
+
+### Concept Explanation (IN DETAIL)
+
+**What are Labels?**
+
+Labels are key-value pairs attached to Kubernetes objects (Pods, Services, Deployments, etc.). They are used to organize and select subsets of objects. Labels are intended to be meaningful and relevant to users but don't directly imply semantics to the core system. You can attach multiple labels to an object, and each label key must be unique for a given object.
+
+**What are Selectors?**
+
+Selectors are expressions used to filter Kubernetes objects based on their labels. There are two types of selectors: equality-based (=, ==, !=) and set-based (in, notin, exists). Selectors are used by Services to identify backend Pods, by Deployments to manage ReplicaSets, and by many other controllers to identify the objects they manage.
+
+**Why do they exist?**
+
+Labels and selectors exist to provide a flexible, loosely-coupled mechanism for organizing and querying Kubernetes objects. Unlike names and UIDs (which are unique identifiers), labels allow you to:
+1. Group objects in meaningful ways (by application, tier, environment, version, etc.)
+2. Select subsets of objects for operations
+3. Enable controllers to manage related objects
+4. Support multi-dimensional organization (objects can have multiple labels)
+
+**What problems do they solve?**
+
+Labels and selectors solve several critical problems:
+
+1. **Organization**: Group related objects across different resource types
+2. **Selection**: Query and operate on subsets of objects
+3. **Service Discovery**: Services use selectors to find backend Pods
+4. **Controller Management**: Deployments, ReplicaSets use selectors to manage Pods
+5. **Operational Flexibility**: Change object groupings without modifying object definitions
+6. **Multi-tenancy**: Separate resources by team, environment, or customer
+7. **Monitoring & Logging**: Aggregate metrics and logs by label
+
+**How they work internally?**
+
+Labels are stored as part of an object's metadata in etcd. When you query objects using selectors, the API Server performs a label matching operation:
+
+1. **Label Storage**: Labels stored in `metadata.labels` as a map
+2. **Selector Query**: Client sends selector expression to API Server
+3. **Matching**: API Server filters objects based on selector
+4. **Response**: Returns matching objects
+
+Controllers continuously watch for objects matching their selectors and take action when objects are added, modified, or deleted.
+
+### Architecture / Internal Working
+
+**Label Structure:**
+
+```
+metadata:
+  labels:
+    key1: value1
+    key2: value2
+    key3: value3
+```
+
+**Label Key Format:**
+- Optional prefix: `example.com/`
+- Name: `role`
+- Full key: `example.com/role`
+
+**Constraints:**
+- Prefix (optional): DNS subdomain, max 253 characters
+- Name: Max 63 characters, alphanumeric, `-`, `_`, `.`
+- Value: Max 63 characters, alphanumeric, `-`, `_`, `.`
+
+**Selector Types:**
+
+**1. Equality-Based Selectors:**
+
+```yaml
+# Single label
+selector:
+  app: nginx
+
+# Multiple labels (AND logic)
+selector:
+  app: nginx
+  tier: frontend
+  environment: production
+```
+
+**2. Set-Based Selectors:**
+
+```yaml
+selector:
+  matchLabels:
+    app: nginx
+  matchExpressions:
+  - key: environment
+    operator: In
+    values:
+    - production
+    - staging
+  - key: tier
+    operator: NotIn
+    values:
+    - backend
+  - key: version
+    operator: Exists
+  - key: deprecated
+    operator: DoesNotExist
+```
+
+**Operators:**
+- **In**: Label value must be in the set
+- **NotIn**: Label value must not be in the set
+- **Exists**: Label key must exist (value doesn't matter)
+- **DoesNotExist**: Label key must not exist
+
+**Label Propagation:**
+
+```
+Deployment (labels: app=nginx, version=v1)
+    ↓ (propagates labels)
+ReplicaSet (labels: app=nginx, version=v1, pod-template-hash=abc123)
+    ↓ (propagates labels)
+Pods (labels: app=nginx, version=v1, pod-template-hash=abc123)
+```
+
+**Service Selection:**
+
+```
+Service (selector: app=nginx, tier=frontend)
+    ↓ (selects Pods)
+Endpoints (Pod IPs with matching labels)
+    ↓ (traffic routing)
+Pods (app=nginx, tier=frontend)
+```
+
+**Common Label Patterns:**
+
+**Application Labels:**
+- `app`: Application name
+- `version`: Application version
+- `component`: Component within application (frontend, backend, database)
+- `part-of`: Larger application or system
+
+**Operational Labels:**
+- `environment`: Environment (production, staging, development)
+- `tier`: Architecture tier (frontend, backend, cache)
+- `track`: Release track (stable, canary, beta)
+
+**Management Labels:**
+- `managed-by`: Tool managing the resource (helm, kubectl)
+- `owner`: Team or person responsible
+- `cost-center`: For cost allocation
+
+**Components Involved:**
+
+- **API Server**: Stores labels and processes selector queries
+- **etcd**: Persists label data
+- **Controllers**: Use selectors to identify managed objects
+- **Services**: Use selectors to identify backend Pods
+- **kubectl**: Provides label filtering and manipulation
+
+### YAML Definition (MANDATORY)
+
+**Pod with Labels:**
+
+```yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: nginx-pod
+  namespace: default
+  labels:
+    # Application identification
+    app: nginx
+    app.kubernetes.io/name: nginx
+    app.kubernetes.io/instance: nginx-prod
+    app.kubernetes.io/version: "1.21.6"
+    app.kubernetes.io/component: webserver
+    app.kubernetes.io/part-of: ecommerce-platform
+    app.kubernetes.io/managed-by: helm
+    
+    # Operational labels
+    environment: production
+    tier: frontend
+    track: stable
+    
+    # Management labels
+    owner: platform-team
+    cost-center: engineering
+    
+    # Custom labels
+    region: us-west-1
+    datacenter: dc1
+spec:
+  containers:
+  - name: nginx
+    image: nginx:1.21.6
+```
+
+**Service with Selector:**
+
+```yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: nginx-service
+  namespace: default
+  labels:
+    app: nginx
+    tier: frontend
+spec:
+  # Equality-based selector
+  selector:
+    app: nginx
+    tier: frontend
+    environment: production
+  
+  ports:
+  - port: 80
+    targetPort: 8080
+```
+
+**Deployment with Set-Based Selector:**
+
+```yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nginx-deployment
+  namespace: default
+  labels:
+    app: nginx
+    version: v1
+spec:
+  replicas: 3
+  
+  # Set-based selector
+  selector:
+    matchLabels:
+      app: nginx
+    matchExpressions:
+    - key: environment
+      operator: In
+      values:
+      - production
+      - staging
+    - key: tier
+      operator: NotIn
+      values:
+      - backend
+    - key: version
+      operator: Exists
+  
+  template:
+    metadata:
+      labels:
+        app: nginx
+        environment: production
+        tier: frontend
+        version: v1
+    spec:
+      containers:
+      - name: nginx
+        image: nginx:1.21.6
+```
+
+**NetworkPolicy with Label Selector:**
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: frontend-network-policy
+  namespace: default
+spec:
+  # Apply to Pods with these labels
+  podSelector:
+    matchLabels:
+      tier: frontend
+  
+  policyTypes:
+  - Ingress
+  - Egress
+  
+  ingress:
+  # Allow traffic from Pods with these labels
+  - from:
+    - podSelector:
+        matchLabels:
+          tier: frontend
+    - namespaceSelector:
+        matchLabels:
+          environment: production
+    ports:
+    - protocol: TCP
+      port: 80
+  
+  egress:
+  # Allow traffic to Pods with these labels
+  - to:
+    - podSelector:
+        matchLabels:
+          tier: backend
+    ports:
+    - protocol: TCP
+      port: 3306
+```
+
+**Field Explanations:**
+
+- **metadata.labels**: Key-value pairs attached to the object
+- **selector**: Filters objects based on labels
+- **matchLabels**: Equality-based matching (all must match)
+- **matchExpressions**: Set-based matching with operators
+- **operator**: Matching operator (In, NotIn, Exists, DoesNotExist)
+- **values**: List of values for In/NotIn operators
+
+**Recommended Labels (Kubernetes Standard):**
+
+```yaml
+labels:
+  app.kubernetes.io/name: mysql           # Application name
+  app.kubernetes.io/instance: mysql-prod  # Unique instance identifier
+  app.kubernetes.io/version: "5.7.21"     # Application version
+  app.kubernetes.io/component: database   # Component within architecture
+  app.kubernetes.io/part-of: wordpress    # Part of larger application
+  app.kubernetes.io/managed-by: helm      # Tool managing the resource
+```
+
+### kubectl Commands
+
+**Label Operations:**
+
+```bash
+# Add label to Pod
+kubectl label pod <pod-name> environment=production
+
+# Add multiple labels
+kubectl label pod <pod-name> tier=frontend version=v1
+
+# Update existing label (requires --overwrite)
+kubectl label pod <pod-name> environment=staging --overwrite
+
+# Remove label
+kubectl label pod <pod-name> environment-
+
+# Label all Pods in namespace
+kubectl label pods --all environment=production
+
+# Label nodes
+kubectl label nodes <node-name> disktype=ssd
+
+# Show labels
+kubectl get pods --show-labels
+
+# Show specific labels as columns
+kubectl get pods -L app,environment,version
+```
+
+**Selector Queries:**
+
+```bash
+# Equality-based selector
+kubectl get pods -l app=nginx
+kubectl get pods -l app=nginx,tier=frontend
+kubectl get pods -l 'app=nginx,environment=production'
+
+# Inequality
+kubectl get pods -l app!=nginx
+
+# Set-based selector
+kubectl get pods -l 'environment in (production,staging)'
+kubectl get pods -l 'tier notin (backend)'
+kubectl get pods -l 'version'          # Label exists
+kubectl get pods -l '!version'         # Label doesn't exist
+
+# Complex selectors
+kubectl get pods -l 'app=nginx,environment in (production,staging),tier!=backend'
+
+# Select across all namespaces
+kubectl get pods --all-namespaces -l app=nginx
+
+# Count Pods matching selector
+kubectl get pods -l app=nginx --no-headers | wc -l
+```
+
+**Operations on Selected Objects:**
+
+```bash
+# Delete Pods with label
+kubectl delete pods -l app=nginx
+
+# Delete Pods with multiple labels
+kubectl delete pods -l 'app=nginx,environment=staging'
+
+# Scale Deployment by label
+kubectl scale deployment -l app=nginx --replicas=5
+
+# Get logs from Pods with label
+kubectl logs -l app=nginx --all-containers=true
+
+# Execute command in Pods with label
+kubectl exec -l app=nginx -- ls /usr/share/nginx/html
+
+# Port forward to Pod with label
+kubectl port-forward -l app=nginx 8080:80
+
+# Get resource usage for Pods with label
+kubectl top pods -l app=nginx
+```
+
+**Label Management:**
+
+```bash
+# View label keys and values
+kubectl get pods -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.metadata.labels}{"\n"}{end}'
+
+# Get Pods with specific label value
+kubectl get pods -o json | jq '.items[] | select(.metadata.labels.app=="nginx") | .metadata.name'
+
+# List all unique label keys
+kubectl get pods -o json | jq -r '.items[].metadata.labels | keys[]' | sort -u
+
+# List all unique values for a label key
+kubectl get pods -o json | jq -r '.items[].metadata.labels.environment' | sort -u
+
+# Find Pods without a specific label
+kubectl get pods -o json | jq -r '.items[] | select(.metadata.labels.environment == null) | .metadata.name'
+
+# Batch label update
+kubectl get pods -l app=nginx -o name | xargs -I {} kubectl label {} version=v2 --overwrite
+```
+
+**Debugging Selectors:**
+
+```bash
+# Check Service selector
+kubectl get service <service-name> -o jsonpath='{.spec.selector}'
+
+# Check which Pods match Service selector
+kubectl get pods -l $(kubectl get service <service-name> -o jsonpath='{.spec.selector}' | sed 's/map\[//;s/\]//;s/ /,/g')
+
+# Check Deployment selector
+kubectl get deployment <deployment-name> -o jsonpath='{.spec.selector}'
+
+# Verify Pod labels match Deployment selector
+kubectl get pods -l app=nginx -o jsonpath='{.items[*].metadata.labels}'
+
+# Check NetworkPolicy selectors
+kubectl get networkpolicy <policy-name> -o yaml | grep -A 10 "podSelector"
+```
+
+### Common Mistakes & Troubleshooting
+
+**Common Mistakes:**
+
+1. **Selector Mismatch**
+   - Service selector doesn't match Pod labels
+   - Deployment selector doesn't match template labels
+   - Result: No endpoints, Deployment can't manage Pods
+
+2. **Label Syntax Errors**
+   - Invalid characters in label keys or values
+   - Label keys/values too long (>63 characters)
+   - Result: API validation errors
+
+3. **Immutable Selectors**
+   - Trying to change Deployment/Service selector after creation
+   - Result: Immutable field error
+
+4. **Overwriting Important Labels**
+   - Accidentally removing or changing critical labels
+   - Result: Pods orphaned, Services lose endpoints
+
+5. **Label Confusion**
+   - Using labels for configuration data (should use annotations)
+   - Too many labels (makes queries complex)
+   - Result: Cluttered metadata, slow queries
+
+**Troubleshooting Guide:**
+
+**Issue: Service has no endpoints**
+
+```bash
+# Check Service selector
+kubectl get service <service-name> -o jsonpath='{.spec.selector}'
+
+# Check Pod labels
+kubectl get pods --show-labels
+
+# Verify labels match
+# Service selector: app=nginx, tier=frontend
+# Pod labels must include: app=nginx, tier=frontend
+
+# If mismatch, update Pod labels
+kubectl label pod <pod-name> tier=frontend
+
+# Or update Service selector (requires recreation)
+kubectl delete service <service-name>
+kubectl create service clusterip <service-name> --tcp=80:8080 --selector=app=nginx
+```
+
+**Issue: Deployment not managing Pods**
+
+```bash
+# Check Deployment selector
+kubectl get deployment <deployment-name> -o jsonpath='{.spec.selector}'
+
+# Check Pod template labels
+kubectl get deployment <deployment-name> -o jsonpath='{.spec.template.metadata.labels}'
+
+# Template labels must include all selector labels
+# If mismatch, you must recreate Deployment (selector is immutable)
+
+# Save current spec
+kubectl get deployment <deployment-name> -o yaml > deployment.yaml
+
+# Edit selector and template labels
+vi deployment.yaml
+
+# Delete and recreate
+kubectl delete deployment <deployment-name>
+kubectl apply -f deployment.yaml
+```
+
+**Issue: Can't find Pods with selector**
+
+```bash
+# Test selector
+kubectl get pods -l 'app=nginx,environment=production'
+
+# If no results, check:
+# 1. Label syntax
+kubectl get pods --show-labels | grep nginx
+
+# 2. Namespace
+kubectl get pods -n <namespace> -l app=nginx
+
+# 3. Label values (case-sensitive)
+kubectl get pods -o jsonpath='{.items[*].metadata.labels.environment}'
+
+# 4. Use broader selector
+kubectl get pods -l app=nginx  # Remove environment filter
+```
+
+**Issue: Too many Pods match selector**
+
+```bash
+# Check which Pods match
+kubectl get pods -l app=nginx --show-labels
+
+# Refine selector to be more specific
+kubectl get pods -l 'app=nginx,environment=production,version=v1'
+
+# Or update Pod labels to differentiate
+kubectl label pod <pod-name> version=v2 --overwrite
+```
+
+**Issue: Label operation fails**
+
+```bash
+# Check label syntax
+# Valid: app=nginx, app.kubernetes.io/name=nginx
+# Invalid: app name=nginx (space), app@kubernetes.io/name=nginx (@)
+
+# Check label length
+# Max 63 characters for name and value
+# Max 253 characters for prefix
+
+# For existing labels, use --overwrite
+kubectl label pod <pod-name> environment=staging --overwrite
+
+# Check if object exists
+kubectl get pod <pod-name>
+
+# Check permissions
+kubectl auth can-i update pods
+```
+
+### Interview Notes
+
+**Q1: What is the difference between labels and annotations?**
+
+A:
+- **Labels**: Used for identification and selection. Limited to 63 characters for keys and values. Used by selectors to query objects. Intended for meaningful, operational metadata (app name, version, environment).
+- **Annotations**: Used for non-identifying metadata. No size limit (within reason). Cannot be used in selectors. Intended for descriptive, informational metadata (build info, contact details, documentation links).
+
+Example:
+```yaml
+labels:
+  app: nginx
+  version: v1
+annotations:
+  description: "Production nginx web server"
+  build-date: "2024-01-15"
+  contact: "platform-team@example.com"
+```
+
+**Q2: What are the two types of label selectors and how do they differ?**
+
+A:
+- **Equality-Based**: Uses `=`, `==`, or `!=` operators. Simpler syntax. Used in Services and older resources. Example: `app=nginx,tier=frontend`
+- **Set-Based**: Uses `in`, `notin`, `exists` operators. More expressive. Used in Deployments, ReplicaSets, and newer resources. Example: `environment in (production,staging), tier notin (backend)`
+
+Set-based selectors are more powerful and flexible, allowing complex matching logic. Equality-based selectors are simpler but less expressive.
+
+**Q3: Why are Deployment selectors immutable?**
+
+A: Deployment selectors are immutable to prevent accidental orphaning of Pods. If you could change the selector, existing Pods might no longer match, causing the Deployment to lose control over them. This could lead to:
+- Orphaned Pods that aren't managed by any controller
+- Duplicate Pods if the Deployment creates new ones
+- Confusion about which Pods belong to which Deployment
+
+To change a selector, you must delete and recreate the Deployment, which forces you to acknowledge the impact of the change.
+
+**Q4: What are some best practices for labeling Kubernetes objects?**
+
+A:
+1. **Use recommended labels**: Follow Kubernetes standard labels (app.kubernetes.io/name, app.kubernetes.io/version, etc.)
+2. **Be consistent**: Use the same label keys across all objects
+3. **Be specific**: Use multiple labels for precise selection (app, environment, version)
+4. **Avoid overloading**: Don't use too many labels (makes queries complex)
+5. **Use prefixes**: Use DNS prefixes for custom labels (mycompany.com/label)
+6. **Document labels**: Maintain documentation of label meanings and usage
+7. **Automate labeling**: Use tools like Helm to ensure consistent labeling
+8. **Plan for selection**: Consider how you'll query objects when designing labels
+
+---
+
+## 8. ConfigMaps
+
+![ConfigMap Flow](https://mgx-backend-cdn.metadl.com/generate/images/924069/2026-01-21/44bcdf78-3d54-4f42-a590-6b028b0e0693.png)
+
+### Concept Explanation (IN DETAIL)
+
+**What is a ConfigMap?**
+
+A ConfigMap is a Kubernetes API object used to store non-confidential configuration data in key-value pairs. ConfigMaps allow you to decouple configuration artifacts from container images, making applications more portable and easier to configure. Pods can consume ConfigMaps as environment variables, command-line arguments, or configuration files in volumes.
+
+**Why does it exist?**
+
+ConfigMaps exist to solve the problem of configuration management in containerized environments. Without ConfigMaps, you would need to:
+1. Bake configuration into container images (requires rebuild for config changes)
+2. Use environment variables in Pod specs (not reusable, hard to manage)
+3. Mount configuration from external systems (adds complexity and dependencies)
+
+ConfigMaps provide a native, Kubernetes-integrated way to manage configuration separately from application code.
+
+**What problems does it solve?**
+
+ConfigMaps solve several critical problems:
+
+1. **Configuration Decoupling**: Separate configuration from application code and images
+2. **Reusability**: Share configuration across multiple Pods and applications
+3. **Environment-Specific Config**: Different ConfigMaps for dev, staging, production
+4. **Dynamic Updates**: Update configuration without rebuilding images
+5. **Centralized Management**: Store all configuration in Kubernetes, not external systems
+6. **Version Control**: Track configuration changes through Kubernetes API
+7. **Namespace Isolation**: Separate configuration by namespace for multi-tenancy
+
+**How it works internally?**
+
+ConfigMaps store data as key-value pairs in etcd. When a Pod references a ConfigMap:
+
+1. **Storage**: ConfigMap data stored in etcd as part of the ConfigMap object
+2. **Reference**: Pod spec references ConfigMap by name
+3. **Injection**: Kubelet retrieves ConfigMap data from API Server
+4. **Mounting**: Data is injected as environment variables or mounted as files
+5. **Updates**: Changes to ConfigMap are eventually reflected in mounted volumes (not env vars)
+
+**ConfigMap Size Limit**: 1 MiB per ConfigMap (etcd limit)
+
+### Architecture / Internal Working
+
+**ConfigMap Creation Flow:**
+
+```
+User creates ConfigMap
+    ↓
+API Server validates data
+    ↓
+ConfigMap stored in etcd
+    ↓
+Available for Pod consumption
+```
+
+**Pod Consumption Flow:**
+
+**As Environment Variables:**
+```
+Pod created with envFrom/env referencing ConfigMap
+    ↓
+Kubelet retrieves ConfigMap from API Server
+    ↓
+Environment variables set in container
+    ↓
+Container starts with env vars
+```
+
+**As Volume Mounts:**
+```
+Pod created with volume referencing ConfigMap
+    ↓
+Kubelet retrieves ConfigMap from API Server
+    ↓
+Creates temporary files with ConfigMap data
+    ↓
+Mounts files into container at specified path
+    ↓
+Container reads files
+```
+
+**ConfigMap Update Flow:**
+
+```
+User updates ConfigMap
+    ↓
+API Server stores new version in etcd
+    ↓
+For volume mounts:
+    Kubelet detects change (periodic sync)
+    ↓
+    Updates mounted files (eventually consistent)
+    ↓
+    Application reads new data (if watching files)
+
+For environment variables:
+    No automatic update
+    ↓
+    Pod must be restarted to get new values
+```
+
+**Data Types in ConfigMap:**
+
+1. **Simple Key-Value**: `key: value`
+2. **Multi-line Values**: Use `|` or `>` for YAML multi-line strings
+3. **Binary Data**: Use base64 encoding (better to use Secrets)
+4. **File Data**: Entire file contents as value
+
+**Components Involved:**
+
+- **API Server**: Stores and serves ConfigMap data
+- **etcd**: Persists ConfigMap data
+- **Kubelet**: Retrieves ConfigMap and injects into Pods
+- **Container Runtime**: Sets environment variables or mounts files
+
+### YAML Definition (MANDATORY)
+
+**ConfigMap with Different Data Types:**
+
+```yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: app-config
+  namespace: default
+  labels:
+    app: myapp
+data:
+  # Simple key-value pairs
+  database_host: "mysql.default.svc.cluster.local"
+  database_port: "3306"
+  log_level: "info"
+  feature_flag_new_ui: "true"
+  
+  # Multi-line configuration (literal style)
+  nginx.conf: |
+    server {
+        listen 80;
+        server_name example.com;
+        
+        location / {
+            proxy_pass http://backend:8080;
+            proxy_set_header Host $host;
+            proxy_set_header X-Real-IP $remote_addr;
+        }
+    }
+  
+  # Multi-line configuration (folded style)
+  app-config.yaml: >
+    app:
+      name: myapp
+      version: 1.0.0
+    database:
+      host: mysql.default.svc.cluster.local
+      port: 3306
+    logging:
+      level: info
+      format: json
+  
+  # JSON configuration
+  config.json: |
+    {
+      "server": {
+        "port": 8080,
+        "host": "0.0.0.0"
+      },
+      "database": {
+        "host": "mysql",
+        "port": 3306
+      }
+    }
+  
+  # Properties file
+  application.properties: |
+    server.port=8080
+    spring.datasource.url=jdbc:mysql://mysql:3306/mydb
+    spring.datasource.username=user
+    spring.jpa.hibernate.ddl-auto=update
+
+# Binary data (use for small binary files, prefer Secrets for sensitive data)
+binaryData:
+  image.png: <base64-encoded-data>
+```
+
+**Pod Consuming ConfigMap as Environment Variables:**
+
+```yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: config-env-pod
+spec:
+  containers:
+  - name: app
+    image: myapp:1.0
+    
+    # Method 1: Import all keys as environment variables
+    envFrom:
+    - configMapRef:
+        name: app-config
+    # Creates env vars: database_host, database_port, log_level, etc.
+    
+    # Method 2: Import specific keys with custom names
+    env:
+    - name: DB_HOST
+      valueFrom:
+        configMapKeyRef:
+          name: app-config
+          key: database_host
+    - name: DB_PORT
+      valueFrom:
+        configMapKeyRef:
+          name: app-config
+          key: database_port
+    - name: LOG_LEVEL
+      valueFrom:
+        configMapKeyRef:
+          name: app-config
+          key: log_level
+          optional: true  # Don't fail if key doesn't exist
+```
+
+**Pod Consuming ConfigMap as Volume:**
+
+```yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: config-volume-pod
+spec:
+  containers:
+  - name: app
+    image: myapp:1.0
+    
+    volumeMounts:
+    # Mount entire ConfigMap
+    - name: config-volume
+      mountPath: /etc/config
+      readOnly: true
+    # Creates files: /etc/config/nginx.conf, /etc/config/app-config.yaml, etc.
+    
+    # Mount specific keys
+    - name: nginx-config
+      mountPath: /etc/nginx/nginx.conf
+      subPath: nginx.conf
+      readOnly: true
+    # Creates single file: /etc/nginx/nginx.conf
+  
+  volumes:
+  # Mount entire ConfigMap
+  - name: config-volume
+    configMap:
+      name: app-config
+      defaultMode: 0644  # File permissions
+  
+  # Mount specific keys
+  - name: nginx-config
+    configMap:
+      name: app-config
+      items:
+      - key: nginx.conf
+        path: nginx.conf
+        mode: 0644
+```
+
+**ConfigMap with Immutable Flag:**
+
+```yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: immutable-config
+immutable: true  # Cannot be updated after creation
+data:
+  app_version: "1.0.0"
+  release_date: "2024-01-15"
+```
+
+**Field Explanations:**
+
+- **data**: Key-value pairs (values must be strings)
+- **binaryData**: Binary data encoded in base64
+- **immutable**: If true, ConfigMap cannot be updated (improves performance)
+- **envFrom**: Import all ConfigMap keys as environment variables
+- **env.valueFrom.configMapKeyRef**: Import specific ConfigMap key as environment variable
+- **volumes.configMap**: Mount ConfigMap as volume
+- **items**: Select specific keys to mount
+- **subPath**: Mount single file instead of directory
+- **defaultMode**: File permissions (octal)
+
+### kubectl Commands
+
+**Creation:**
+
+```bash
+# Create from literal values
+kubectl create configmap app-config \
+  --from-literal=database_host=mysql \
+  --from-literal=database_port=3306 \
+  --from-literal=log_level=info
+
+# Create from file (file name becomes key)
+kubectl create configmap nginx-config --from-file=nginx.conf
+
+# Create from file with custom key
+kubectl create configmap nginx-config --from-file=config=nginx.conf
+
+# Create from directory (each file becomes a key)
+kubectl create configmap app-config --from-file=./config-dir/
+
+# Create from env file
+kubectl create configmap app-config --from-env-file=app.env
+
+# Create from YAML
+kubectl apply -f configmap.yaml
+
+# Dry run to see YAML
+kubectl create configmap app-config --from-literal=key=value --dry-run=client -o yaml
+```
+
+**Verification:**
+
+```bash
+# List ConfigMaps
+kubectl get configmaps
+kubectl get cm  # Short form
+
+# Get ConfigMap details
+kubectl describe configmap app-config
+
+# Get ConfigMap data
+kubectl get configmap app-config -o yaml
+
+# Get specific key value
+kubectl get configmap app-config -o jsonpath='{.data.database_host}'
+
+# Get all keys
+kubectl get configmap app-config -o jsonpath='{.data}' | jq 'keys'
+
+# Check ConfigMap size
+kubectl get configmap app-config -o jsonpath='{.data}' | wc -c
+```
+
+**Updates:**
+
+```bash
+# Edit ConfigMap interactively
+kubectl edit configmap app-config
+
+# Update from file
+kubectl create configmap app-config --from-file=nginx.conf --dry-run=client -o yaml | kubectl apply -f -
+
+# Patch specific key
+kubectl patch configmap app-config -p '{"data":{"log_level":"debug"}}'
+
+# Replace entire ConfigMap
+kubectl replace -f configmap.yaml
+
+# Delete and recreate (for immutable ConfigMaps)
+kubectl delete configmap app-config
+kubectl create configmap app-config --from-literal=key=value
+```
+
+**Usage Verification:**
+
+```bash
+# Check which Pods use ConfigMap
+kubectl get pods -o json | jq '.items[] | select(.spec.volumes[]?.configMap.name=="app-config") | .metadata.name'
+
+# Check environment variables in Pod
+kubectl exec <pod-name> -- env | grep -i database
+
+# Check mounted files in Pod
+kubectl exec <pod-name> -- ls -la /etc/config
+kubectl exec <pod-name> -- cat /etc/config/nginx.conf
+
+# Verify ConfigMap is mounted
+kubectl describe pod <pod-name> | grep -A 5 "Mounts"
+```
+
+**Debugging:**
+
+```bash
+# Check if ConfigMap exists
+kubectl get configmap app-config
+
+# Check ConfigMap in specific namespace
+kubectl get configmap app-config -n production
+
+# Verify ConfigMap data
+kubectl get configmap app-config -o yaml
+
+# Check Pod events for ConfigMap errors
+kubectl describe pod <pod-name> | grep -i configmap
+
+# Test ConfigMap mounting
+kubectl run test-pod --image=busybox --rm -it -- sh
+# Inside pod:
+ls /etc/config
+cat /etc/config/nginx.conf
+```
+
+**Cleanup:**
+
+```bash
+# Delete ConfigMap
+kubectl delete configmap app-config
+
+# Delete from file
+kubectl delete -f configmap.yaml
+
+# Delete all ConfigMaps with label
+kubectl delete configmaps -l app=myapp
+
+# Force delete
+kubectl delete configmap app-config --force --grace-period=0
+```
+
+### Common Mistakes & Troubleshooting
+
+**Common Mistakes:**
+
+1. **Size Limit Exceeded**
+   - ConfigMap larger than 1 MiB
+   - Result: API validation error
+
+2. **Referencing Non-Existent ConfigMap**
+   - Pod references ConfigMap that doesn't exist
+   - Result: Pod stuck in ContainerCreating
+
+3. **Expecting Automatic Updates**
+   - Assuming environment variables update when ConfigMap changes
+   - Result: Stale configuration in running Pods
+
+4. **Wrong Namespace**
+   - ConfigMap in different namespace than Pod
+   - Result: ConfigMap not found error
+
+5. **Immutable ConfigMap Updates**
+   - Trying to update immutable ConfigMap
+   - Result: Immutable field error
+
+**Troubleshooting Guide:**
+
+**Issue: Pod stuck in ContainerCreating**
+
+```bash
+# Check Pod events
+kubectl describe pod <pod-name>
+
+# Common causes:
+
+# 1. ConfigMap doesn't exist
+kubectl get configmap <configmap-name>
+# Solution: Create ConfigMap
+
+# 2. Wrong namespace
+kubectl get configmap <configmap-name> -n <namespace>
+# Solution: Create ConfigMap in correct namespace or update Pod
+
+# 3. Wrong key name
+kubectl get configmap <configmap-name> -o yaml
+# Solution: Fix key name in Pod spec
+
+# 4. Optional key not marked as optional
+# Solution: Add optional: true to configMapKeyRef
+```
+
+**Issue: Environment variables not updating**
+
+```bash
+# Environment variables are set at container start
+# They don't update when ConfigMap changes
+
+# Solution 1: Restart Pods
+kubectl rollout restart deployment/<deployment-name>
+
+# Solution 2: Use volume mounts instead
+# Volumes update automatically (with delay)
+
+# Solution 3: Use configuration reload in application
+# Application watches mounted files and reloads on change
+```
+
+**Issue: Mounted files not updating**
+
+```bash
+# Check if ConfigMap is immutable
+kubectl get configmap <configmap-name> -o jsonpath='{.immutable}'
+
+# If immutable, must delete and recreate
+kubectl delete configmap <configmap-name>
+kubectl create configmap <configmap-name> --from-file=config.yaml
+
+# If not immutable, wait for sync (can take up to 1 minute)
+# Or restart Pod
+kubectl delete pod <pod-name>
+
+# Check if subPath is used
+kubectl get pod <pod-name> -o yaml | grep subPath
+# subPath mounts don't update automatically
+# Solution: Don't use subPath or restart Pod
+```
+
+**Issue: ConfigMap too large**
+
+```bash
+# Check ConfigMap size
+kubectl get configmap <configmap-name> -o yaml | wc -c
+
+# If > 1 MiB, solutions:
+
+# 1. Split into multiple ConfigMaps
+kubectl create configmap app-config-1 --from-file=config1.yaml
+kubectl create configmap app-config-2 --from-file=config2.yaml
+
+# 2. Store large files externally (S3, NFS)
+# Mount as volume or download at startup
+
+# 3. Use init container to fetch configuration
+# Init container downloads config before main container starts
+```
+
+**Issue: Permission denied reading mounted files**
+
+```bash
+# Check file permissions
+kubectl exec <pod-name> -- ls -la /etc/config
+
+# Check defaultMode in ConfigMap volume
+kubectl get pod <pod-name> -o yaml | grep -A 5 "defaultMode"
+
+# Solution: Set correct permissions
+# In Pod spec:
+volumes:
+- name: config
+  configMap:
+    name: app-config
+    defaultMode: 0644  # or 0444 for read-only
+```
+
+**Issue: Binary data corruption**
+
+```bash
+# Don't use data field for binary data
+# Use binaryData field instead
+
+# Incorrect:
+data:
+  image.png: <binary-data>  # Will be corrupted
+
+# Correct:
+binaryData:
+  image.png: <base64-encoded-data>
+
+# Encode file to base64
+base64 -w 0 image.png > image.png.b64
+
+# Create ConfigMap
+kubectl create configmap images --from-file=image.png=image.png.b64
+```
+
+### Interview Notes
+
+**Q1: What is the difference between ConfigMaps and Secrets?**
+
+A:
+- **ConfigMaps**: Store non-confidential configuration data. Data stored as plain text in etcd. Suitable for application settings, configuration files, environment-specific parameters.
+- **Secrets**: Store sensitive data (passwords, tokens, keys). Data base64-encoded (not encrypted by default). Can be encrypted at rest with additional configuration. Suitable for credentials, certificates, API keys.
+
+Both have similar usage patterns (environment variables, volume mounts) but Secrets have additional security features and restrictions.
+
+**Q2: Do environment variables from ConfigMaps update automatically when the ConfigMap changes?**
+
+A: No. Environment variables are set when the container starts and remain static throughout the container's lifetime. If you update a ConfigMap, existing Pods will continue using the old values. To get new values, you must restart the Pods (e.g., `kubectl rollout restart deployment/<name>`).
+
+In contrast, ConfigMaps mounted as volumes do update automatically (with a delay of up to 1 minute), but only if you don't use `subPath`. Applications must watch for file changes and reload configuration.
+
+**Q3: What is the maximum size of a ConfigMap and why?**
+
+A: The maximum size of a ConfigMap is 1 MiB (1,048,576 bytes). This limit exists because:
+1. ConfigMaps are stored in etcd, which has size limits for individual objects
+2. Large ConfigMaps can impact API Server and etcd performance
+3. ConfigMaps are loaded entirely into memory by kubelet
+4. Large ConfigMaps slow down Pod startup
+
+For larger configuration data, consider:
+- Splitting into multiple ConfigMaps
+- Storing in external systems (S3, NFS, databases)
+- Using init containers to fetch configuration at startup
+
+**Q4: What is the purpose of the immutable field in ConfigMaps?**
+
+A: The `immutable: true` field makes a ConfigMap read-only after creation. Benefits include:
+1. **Protection**: Prevents accidental updates to critical configuration
+2. **Performance**: API Server doesn't need to watch for changes, reducing load
+3. **Reliability**: Guarantees configuration consistency across Pod restarts
+4. **Rollback Safety**: Forces explicit recreation for changes, preventing gradual drift
+
+Once set to immutable, the ConfigMap cannot be updated—you must delete and recreate it. This is useful for versioned configuration that should never change (e.g., release-specific settings).
+
+---
+
+## 9. Secrets
+
+![Secrets Flow](https://mgx-backend-cdn.metadl.com/generate/images/924069/2026-01-21/0c213ffc-98a8-4711-961d-959b8429e694.png)
+
+### Concept Explanation (IN DETAIL)
+
+**What is a Secret?**
+
+A Secret is a Kubernetes object used to store and manage sensitive information such as passwords, OAuth tokens, SSH keys, and TLS certificates. Secrets are similar to ConfigMaps but are specifically intended for confidential data. Kubernetes provides additional protections for Secrets, including base64 encoding, optional encryption at rest, and restricted access through RBAC.
+
+**Why does it exist?**
+
+Secrets exist to provide a secure way to manage sensitive data in Kubernetes. Without Secrets, you would need to:
+1. Hardcode credentials in container images (major security risk)
+2. Pass sensitive data as plain text environment variables (visible in Pod specs)
+3. Store credentials in ConfigMaps (no security differentiation)
+4. Use external secret management systems (adds complexity)
+
+Secrets provide a native, Kubernetes-integrated way to handle sensitive data with appropriate security controls.
+
+**What problems does it solve?**
+
+Secrets solve several critical security problems:
+
+1. **Credential Management**: Centralized storage for sensitive data
+2. **Access Control**: RBAC integration for fine-grained permissions
+3. **Encryption**: Optional encryption at rest in etcd
+4. **Separation of Concerns**: Separate sensitive data from application code
+5. **Rotation**: Update credentials without rebuilding images
+6. **Audit**: Track access and changes through Kubernetes API
+7. **Namespace Isolation**: Secrets scoped to namespaces for multi-tenancy
+
+**How it works internally?**
+
+Secrets store data as base64-encoded strings in etcd. When a Pod references a Secret:
+
+1. **Storage**: Secret data base64-encoded and stored in etcd
+2. **Encryption**: Optionally encrypted at rest (requires configuration)
+3. **Reference**: Pod spec references Secret by name
+4. **Injection**: Kubelet retrieves Secret from API Server
+5. **Decoding**: Base64-decoded before injection into Pod
+6. **Mounting**: Data injected as environment variables or mounted as files
+7. **Memory**: Secrets mounted as tmpfs (in-memory filesystem) for security
+
+**Important Security Notes:**
+- Base64 encoding is NOT encryption (easily decoded)
+- Secrets are stored in plain text in etcd by default
+- Enable encryption at rest for production clusters
+- Use RBAC to restrict Secret access
+- Consider external secret management (Vault, AWS Secrets Manager) for enhanced security
+
+### Architecture / Internal Working
+
+**Secret Types:**
+
+Kubernetes supports several Secret types for different use cases:
+
+1. **Opaque** (default): Arbitrary user-defined data
+2. **kubernetes.io/service-account-token**: Service account token
+3. **kubernetes.io/dockercfg**: Docker registry credentials (legacy)
+4. **kubernetes.io/dockerconfigjson**: Docker registry credentials
+5. **kubernetes.io/basic-auth**: Basic authentication credentials
+6. **kubernetes.io/ssh-auth**: SSH authentication credentials
+7. **kubernetes.io/tls**: TLS certificate and key
+8. **bootstrap.kubernetes.io/token**: Bootstrap token
+
+**Secret Creation Flow:**
+
+```
+User creates Secret with sensitive data
+    ↓
+Data base64-encoded (if not already)
+    ↓
+API Server validates Secret
+    ↓
+Secret stored in etcd (encrypted if enabled)
+    ↓
+Available for Pod consumption
+```
+
+**Pod Consumption Flow:**
+
+**As Environment Variables:**
+```
+Pod created with env referencing Secret
+    ↓
+Kubelet retrieves Secret from API Server
+    ↓
+Secret data base64-decoded
+    ↓
+Environment variables set in container
+    ↓
+Container starts with env vars
+```
+
+**As Volume Mounts:**
+```
+Pod created with volume referencing Secret
+    ↓
+Kubelet retrieves Secret from API Server
+    ↓
+Secret data base64-decoded
+    ↓
+Creates tmpfs (in-memory) filesystem
+    ↓
+Writes Secret data to tmpfs
+    ↓
+Mounts tmpfs into container at specified path
+    ↓
+Container reads files from tmpfs
+```
+
+**Encryption at Rest:**
+
+```
+Enable encryption provider in API Server config
+    ↓
+API Server encrypts Secret data before storing in etcd
+    ↓
+Secret stored encrypted in etcd
+    ↓
+API Server decrypts when retrieving Secret
+    ↓
+Kubelet receives decrypted Secret
+```
+
+**Components Involved:**
+
+- **API Server**: Stores and serves Secret data, handles encryption/decryption
+- **etcd**: Persists Secret data (encrypted or plain text)
+- **Kubelet**: Retrieves Secrets and injects into Pods
+- **RBAC**: Controls who can read/write Secrets
+- **Encryption Provider**: Encrypts Secrets at rest (optional)
+
+### YAML Definition (MANDATORY)
+
+**Opaque Secret (Generic):**
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: app-secrets
+  namespace: default
+  labels:
+    app: myapp
+type: Opaque
+data:
+  # Data must be base64-encoded
+  database-password: cGFzc3dvcmQxMjM=  # "password123"
+  api-key: YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXo=  # "abcdefghijklmnopqrstuvwxyz"
+  
+stringData:
+  # stringData automatically base64-encodes values
+  database-username: admin
+  redis-password: redis123
+  jwt-secret: my-super-secret-jwt-key
+```
+
+**Docker Registry Secret:**
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: docker-registry-secret
+  namespace: default
+type: kubernetes.io/dockerconfigjson
+data:
+  .dockerconfigjson: eyJhdXRocyI6eyJodHRwczovL2luZGV4LmRvY2tlci5pby92MS8iOnsidXNlcm5hbWUiOiJ1c2VyIiwicGFzc3dvcmQiOiJwYXNzIiwiYXV0aCI6ImRYTmxjanB3WVhOeiJ9fX0=
+```
+
+**TLS Secret:**
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: tls-secret
+  namespace: default
+type: kubernetes.io/tls
+data:
+  tls.crt: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0t...  # Base64-encoded certificate
+  tls.key: LS0tLS1CRUdJTiBSU0EgUFJJVkFURSBLRVktLS0tLQ==  # Base64-encoded private key
+```
+
+**Basic Auth Secret:**
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: basic-auth-secret
+  namespace: default
+type: kubernetes.io/basic-auth
+stringData:
+  username: admin
+  password: secretpassword
+```
+
+**SSH Auth Secret:**
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: ssh-auth-secret
+  namespace: default
+type: kubernetes.io/ssh-auth
+data:
+  ssh-privatekey: LS0tLS1CRUdJTiBSU0EgUFJJVkFURSBLRVktLS0tLQ==  # Base64-encoded SSH private key
+```
+
+**Pod Consuming Secret as Environment Variables:**
+
+```yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: secret-env-pod
+spec:
+  containers:
+  - name: app
+    image: myapp:1.0
+    
+    # Method 1: Import all keys as environment variables
+    envFrom:
+    - secretRef:
+        name: app-secrets
+    # Creates env vars: database-password, api-key, etc.
+    
+    # Method 2: Import specific keys with custom names
+    env:
+    - name: DB_PASSWORD
+      valueFrom:
+        secretKeyRef:
+          name: app-secrets
+          key: database-password
+    - name: API_KEY
+      valueFrom:
+        secretKeyRef:
+          name: app-secrets
+          key: api-key
+          optional: true  # Don't fail if key doesn't exist
+```
+
+**Pod Consuming Secret as Volume:**
+
+```yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: secret-volume-pod
+spec:
+  containers:
+  - name: app
+    image: myapp:1.0
+    
+    volumeMounts:
+    # Mount entire Secret
+    - name: secret-volume
+      mountPath: /etc/secrets
+      readOnly: true
+    # Creates files: /etc/secrets/database-password, /etc/secrets/api-key
+    
+    # Mount specific keys
+    - name: db-password
+      mountPath: /etc/db-password
+      subPath: database-password
+      readOnly: true
+  
+  volumes:
+  # Mount entire Secret
+  - name: secret-volume
+    secret:
+      secretName: app-secrets
+      defaultMode: 0400  # Read-only for owner
+  
+  # Mount specific keys
+  - name: db-password
+    secret:
+      secretName: app-secrets
+      items:
+      - key: database-password
+        path: password
+        mode: 0400
+```
+
+**Pod with imagePullSecrets:**
+
+```yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: private-image-pod
+spec:
+  containers:
+  - name: app
+    image: private-registry.example.com/myapp:1.0
+  
+  # Reference Docker registry Secret
+  imagePullSecrets:
+  - name: docker-registry-secret
+```
+
+**Immutable Secret:**
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: immutable-secret
+type: Opaque
+immutable: true  # Cannot be updated after creation
+stringData:
+  api-key: production-api-key-12345
+  encryption-key: super-secret-encryption-key
+```
+
+**Field Explanations:**
+
+- **type**: Secret type (Opaque, kubernetes.io/tls, etc.)
+- **data**: Base64-encoded key-value pairs
+- **stringData**: Plain text key-value pairs (automatically base64-encoded)
+- **immutable**: If true, Secret cannot be updated
+- **defaultMode**: File permissions for mounted Secret files (octal)
+- **items**: Select specific keys to mount
+- **optional**: Don't fail if Secret or key doesn't exist
+
+### kubectl Commands
+
+**Creation:**
+
+```bash
+# Create from literal values
+kubectl create secret generic app-secrets \
+  --from-literal=database-password=password123 \
+  --from-literal=api-key=abc123xyz
+
+# Create from file (file name becomes key)
+kubectl create secret generic app-secrets --from-file=ssh-privatekey=~/.ssh/id_rsa
+
+# Create from file with custom key
+kubectl create secret generic app-secrets --from-file=key=./secret-file.txt
+
+# Create from directory
+kubectl create secret generic app-secrets --from-file=./secrets-dir/
+
+# Create Docker registry Secret
+kubectl create secret docker-registry docker-secret \
+  --docker-server=https://index.docker.io/v1/ \
+  --docker-username=user \
+  --docker-password=password \
+  --docker-email=user@example.com
+
+# Create TLS Secret
+kubectl create secret tls tls-secret \
+  --cert=path/to/cert.crt \
+  --key=path/to/key.key
+
+# Create from YAML
+kubectl apply -f secret.yaml
+
+# Dry run
+kubectl create secret generic app-secrets --from-literal=key=value --dry-run=client -o yaml
+```
+
+**Verification:**
+
+```bash
+# List Secrets
+kubectl get secrets
+
+# Get Secret details (data hidden)
+kubectl describe secret app-secrets
+
+# Get Secret data (base64-encoded)
+kubectl get secret app-secrets -o yaml
+
+# Decode Secret data
+kubectl get secret app-secrets -o jsonpath='{.data.database-password}' | base64 --decode
+
+# Get all keys
+kubectl get secret app-secrets -o jsonpath='{.data}' | jq 'keys'
+
+# Check Secret type
+kubectl get secret app-secrets -o jsonpath='{.type}'
+
+# Check if Secret is immutable
+kubectl get secret app-secrets -o jsonpath='{.immutable}'
+```
+
+**Updates:**
+
+```bash
+# Edit Secret interactively
+kubectl edit secret app-secrets
+
+# Update from file
+kubectl create secret generic app-secrets --from-file=key=./new-secret.txt --dry-run=client -o yaml | kubectl apply -f -
+
+# Patch specific key (base64-encoded)
+kubectl patch secret app-secrets -p '{"data":{"api-key":"bmV3LWFwaS1rZXk="}}'
+
+# Replace entire Secret
+kubectl replace -f secret.yaml
+
+# Delete and recreate (for immutable Secrets)
+kubectl delete secret app-secrets
+kubectl create secret generic app-secrets --from-literal=key=value
+```
+
+**Usage Verification:**
+
+```bash
+# Check which Pods use Secret
+kubectl get pods -o json | jq '.items[] | select(.spec.volumes[]?.secret.secretName=="app-secrets") | .metadata.name'
+
+# Check environment variables in Pod
+kubectl exec <pod-name> -- env | grep -i password
+
+# Check mounted files in Pod
+kubectl exec <pod-name> -- ls -la /etc/secrets
+kubectl exec <pod-name> -- cat /etc/secrets/database-password
+
+# Verify Secret is mounted as tmpfs
+kubectl exec <pod-name> -- mount | grep secrets
+```
+
+**Security Operations:**
+
+```bash
+# Check who can read Secrets
+kubectl auth can-i get secrets --as=user@example.com
+
+# Check who can create Secrets
+kubectl auth can-i create secrets --as=user@example.com
+
+# List all Secrets in cluster (requires cluster-admin)
+kubectl get secrets --all-namespaces
+
+# Audit Secret access (requires audit logging)
+kubectl logs -n kube-system kube-apiserver-* | grep "secrets"
+
+# Rotate Secret
+kubectl create secret generic app-secrets-v2 --from-literal=key=new-value
+kubectl set env deployment/myapp --from=secret/app-secrets-v2
+kubectl delete secret app-secrets
+```
+
+**Cleanup:**
+
+```bash
+# Delete Secret
+kubectl delete secret app-secrets
+
+# Delete from file
+kubectl delete -f secret.yaml
+
+# Delete all Secrets with label
+kubectl delete secrets -l app=myapp
+
+# Force delete
+kubectl delete secret app-secrets --force --grace-period=0
+```
+
+### Common Mistakes & Troubleshooting
+
+**Common Mistakes:**
+
+1. **Storing Secrets in Version Control**
+   - Committing Secret YAML files to Git
+   - Result: Credentials exposed in repository history
+
+2. **Not Using Encryption at Rest**
+   - Secrets stored in plain text in etcd
+   - Result: Credentials readable if etcd is compromised
+
+3. **Overly Permissive RBAC**
+   - Granting broad Secret access
+   - Result: Unauthorized access to sensitive data
+
+4. **Using Environment Variables for Secrets**
+   - Env vars visible in Pod spec, logs, crash dumps
+   - Result: Accidental credential exposure
+
+5. **Not Rotating Secrets**
+   - Using same credentials indefinitely
+   - Result: Increased risk if credentials are compromised
+
+**Troubleshooting Guide:**
+
+**Issue: Pod stuck in ContainerCreating**
+
+```bash
+# Check Pod events
+kubectl describe pod <pod-name>
+
+# Common causes:
+
+# 1. Secret doesn't exist
+kubectl get secret <secret-name>
+# Solution: Create Secret
+
+# 2. Wrong namespace
+kubectl get secret <secret-name> -n <namespace>
+# Solution: Create Secret in correct namespace
+
+# 3. Wrong key name
+kubectl get secret <secret-name> -o yaml
+# Solution: Fix key name in Pod spec
+
+# 4. Insufficient permissions
+kubectl auth can-i get secrets/<secret-name>
+# Solution: Grant RBAC permissions
+```
+
+**Issue: Cannot decode Secret data**
+
+```bash
+# Get base64-encoded data
+kubectl get secret <secret-name> -o jsonpath='{.data.key}'
+
+# Decode
+echo "base64-string" | base64 --decode
+
+# If decoding fails, check encoding
+# Ensure data was properly base64-encoded when created
+
+# Use stringData for automatic encoding
+kubectl create secret generic test --from-literal=key=value -o yaml
+```
+
+**Issue: Secret updates not reflected in Pod**
+
+```bash
+# Environment variables don't update automatically
+# Solution: Restart Pod
+kubectl delete pod <pod-name>
+
+# For Deployments, trigger rollout
+kubectl rollout restart deployment/<deployment-name>
+
+# Volume mounts update automatically (with delay)
+# Check if update propagated
+kubectl exec <pod-name> -- cat /etc/secrets/key
+
+# If using subPath, updates don't propagate
+# Solution: Don't use subPath or restart Pod
+```
+
+**Issue: Permission denied reading Secret files**
+
+```bash
+# Check file permissions
+kubectl exec <pod-name> -- ls -la /etc/secrets
+
+# Check defaultMode in Secret volume
+kubectl get pod <pod-name> -o yaml | grep -A 5 "defaultMode"
+
+# Solution: Set correct permissions
+volumes:
+- name: secrets
+  secret:
+    secretName: app-secrets
+    defaultMode: 0400  # Read-only for owner
+```
+
+**Issue: Secret too large**
+
+```bash
+# Check Secret size
+kubectl get secret <secret-name> -o yaml | wc -c
+
+# Maximum size: 1 MiB
+# If too large, solutions:
+
+# 1. Split into multiple Secrets
+# 2. Store large secrets externally (Vault, AWS Secrets Manager)
+# 3. Use init container to fetch secrets at startup
+```
+
+**Issue: Secrets visible in Pod spec**
+
+```bash
+# Don't use environment variables for highly sensitive data
+# They're visible in:
+kubectl get pod <pod-name> -o yaml  # Pod spec
+kubectl describe pod <pod-name>     # Pod description
+
+# Solution: Use volume mounts instead
+# Secrets mounted as volumes are not visible in Pod spec
+```
+
+**Issue: Encryption at rest not working**
+
+```bash
+# Check if encryption is enabled
+kubectl get --raw /api/v1/namespaces/kube-system/secrets/encryption-config -o yaml
+
+# Enable encryption at rest:
+# 1. Create encryption configuration
+# 2. Update API Server flags
+# 3. Restart API Server
+# 4. Encrypt existing Secrets
+
+# Verify encryption
+# Create test Secret
+kubectl create secret generic test --from-literal=key=value
+
+# Check in etcd (requires etcd access)
+ETCDCTL_API=3 etcdctl get /registry/secrets/default/test
+# Should see encrypted data, not plain text
+```
+
+### Interview Notes
+
+**Q1: How are Secrets different from ConfigMaps?**
+
+A:
+- **Purpose**: Secrets for sensitive data, ConfigMaps for non-sensitive configuration
+- **Encoding**: Secrets base64-encoded, ConfigMaps plain text
+- **Storage**: Secrets can be encrypted at rest, ConfigMaps always plain text
+- **Mounting**: Secrets mounted as tmpfs (in-memory), ConfigMaps as regular files
+- **RBAC**: Secrets typically have stricter access controls
+- **Visibility**: Secrets hidden in `kubectl describe`, ConfigMaps shown
+
+Both have similar usage patterns (env vars, volumes) but Secrets have additional security features.
+
+**Q2: Is base64 encoding of Secrets secure?**
+
+A: No. Base64 encoding is NOT encryption—it's easily reversible. Secrets are base64-encoded for:
+1. Handling binary data (certificates, keys)
+2. Avoiding special character issues in YAML
+3. Consistent data format
+
+For security, you must:
+- Enable encryption at rest in etcd
+- Use RBAC to restrict Secret access
+- Consider external secret management (Vault, AWS Secrets Manager)
+- Avoid committing Secrets to version control
+
+**Q3: What happens when you update a Secret that's being used by a running Pod?**
+
+A:
+- **Environment Variables**: Do NOT update. The Pod must be restarted to get new values.
+- **Volume Mounts**: Update automatically after a delay (up to 1 minute), but only if you don't use `subPath`. The application must watch for file changes and reload.
+- **imagePullSecrets**: Only used during Pod creation, updates don't affect running Pods.
+
+For critical updates, it's best to trigger a rolling restart of Pods to ensure consistency.
+
+**Q4: What is the purpose of encryption at rest for Secrets?**
+
+A: Encryption at rest protects Secrets stored in etcd. Without it, Secrets are stored in plain text (only base64-encoded), meaning anyone with etcd access can read them. Encryption at rest:
+1. Encrypts Secret data before writing to etcd
+2. Decrypts when API Server retrieves Secrets
+3. Protects against etcd backups being compromised
+4. Meets compliance requirements (PCI-DSS, HIPAA, etc.)
+
+Enable it by configuring an encryption provider (aescbc, aesgcm, secretbox) in the API Server configuration and restarting the API Server.
+
+---
+
+
